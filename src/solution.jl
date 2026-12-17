@@ -1,17 +1,29 @@
 
+# Complementarity residual |min(slack, multiplier)| of one side of a bound.
+# It is zero iff slack ≥ 0, multiplier ≥ 0 and slack * multiplier = 0, so it also captures
+# multipliers with a wrong sign and nonzero multipliers attached to an infinite bound.
+_cc_residual(slack, mult) = abs(min(slack, mult))
+
 """
     check_kkt_residuals(nlp, results)
 
 Check if the KKT conditions are satisfied in the solution stored inside `results`.
 
-Return a named-tuple with four attributes:
-- `inf_du`: dual infeasibility
-- `inf_pr`: primal infeasibility
-- `inf_cc_var`: violation in the bounds' complementarity conditions
-- `inf_cc_con`: violation in the generic inequality constraints' complementarity conditions
+`results` must have the fields `solution`, `multipliers`, `multipliers_L` and `multipliers_U`
+(e.g. the output of MadNLP). The multipliers follow MadNLP's sign convention:
+```
+∇f(x) + J(x)ᵀ y - zl + zu = 0,     zl ≥ 0,  zu ≥ 0,
+```
+with `yᵢ ≤ 0` if the constraint ``cᵢ`` is active at its lower bound and `yᵢ ≥ 0` if it is active at its upper bound.
+
+Return a named-tuple with four attributes, all measured in the infinity norm:
+- `inf_du`: dual infeasibility (stationarity of the Lagrangian)
+- `inf_pr`: primal infeasibility (violation of the constraints and of the bounds)
+- `inf_cc_var`: violation of the bounds' complementarity conditions, including the sign of `zl` and `zu`
+- `inf_cc_con`: violation of the generic inequality constraints' complementarity conditions, including the sign of `y`
 
 """
-function check_kkt_residuals(nlp::NLPModels.AbstractNLPModel, results)
+function check_kkt_residuals(nlp::NLPModels.AbstractNLPModel{T}, results) where {T}
     x = results.solution
     y = results.multipliers
     zl = results.multipliers_L
@@ -21,26 +33,37 @@ function check_kkt_residuals(nlp::NLPModels.AbstractNLPModel, results)
     jtv = NLPModels.jtprod(nlp, x, y)
 
     # Dual infeasibility.
-    inf_du = norm(g .+ jtv .- zl .+ zu)
+    inf_du = norm(g .+ jtv .- zl .+ zu, Inf)
 
-    # Primal infeasibility.
+    # Primal infeasibility: constraints and bounds.
     c = NLPModels.cons(nlp, x)
     cl = NLPModels.get_lcon(nlp)
     cu = NLPModels.get_ucon(nlp)
-    inf_pr = norm(c .- clamp.(c, cl, cu), Inf)
-
-    # Complementarity conditions.
     xl = NLPModels.get_lvar(nlp)
     xu = NLPModels.get_uvar(nlp)
-    inf_cc_var = norm(max.(min.(xu .- x, zu), min.(x .- xl, zl)), Inf)
+    inf_pr = max(
+        norm(c .- clamp.(c, cl, cu), Inf),
+        norm(x .- clamp.(x, xl, xu), Inf),
+    )
 
+    # Complementarity conditions of the bounds.
+    inf_cc_var = max(
+        norm(_cc_residual.(x .- xl, zl), Inf),
+        norm(_cc_residual.(xu .- x, zu), Inf),
+    )
+
+    # Complementarity conditions of the inequality constraints.
+    # The multiplier of the lower (resp. upper) side is max(0, -y) (resp. max(0, y)).
     ind_ineq = findall(cl .< cu)
     h = c[ind_ineq]
     hl = cl[ind_ineq]
     hu = cu[ind_ineq]
-    vl = min.(0.0, .-y[ind_ineq])
-    vu = min.(0.0,   y[ind_ineq])
-    inf_cc_con = norm(max.(min.(hu .- h, vu), min.(h .- hl, vl)), Inf)
+    vl = max.(zero(T), .-y[ind_ineq])
+    vu = max.(zero(T), y[ind_ineq])
+    inf_cc_con = max(
+        norm(_cc_residual.(h .- hl, vl), Inf),
+        norm(_cc_residual.(hu .- h, vu), Inf),
+    )
 
     return (
         inf_pr=inf_pr,
@@ -49,4 +72,3 @@ function check_kkt_residuals(nlp::NLPModels.AbstractNLPModel, results)
         inf_cc_con=inf_cc_con,
     )
 end
-

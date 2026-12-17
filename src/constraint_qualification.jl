@@ -76,9 +76,10 @@ Takes the following arguments:
 -`direction_method`: method used to test the direction condition
 
 
-Returns a named tuples with 2 fields: 
--`direction_solution`: The return of the direction method employed
--`dependent_constraints`: list of named tuples with 2 fields: `constraints` and `bounds` corresponding to a set of dependent constraints/bounds.
+Returns a named tuple with 3 fields:
+-`holds`: `true` if the MFCQ holds, i.e. the equality constraints are linearly independent and the direction condition holds
+-`direction_solution`: the return of the direction method employed (see [`check_MFCQ_direction`](@ref)), with a field `holds` for the direction condition
+-`dependent_constraints`: list of named tuples with 2 fields: `constraints` and `bounds` corresponding to a set of dependent equality constraints/bounds.
 """
 function check_MFCQ(
     nlp,
@@ -99,15 +100,19 @@ function check_MFCQ(
 
     Jac, _ = build_work_jacobian(form, active, active_boundary)
 
-    direction_return = check_MFCQ_direction(Jac, n_eq, direction_method)    # TODO Smarter more general return ?
+    direction_return = check_MFCQ_direction(Jac, n_eq, direction_method)
 
     Jac_eq, indices_to_constraints, is_con = build_work_jacobian(form, Int[], Int[])
 
     list_degen_cons = find_degenerate(Jac_eq, degen_method)
 
     dependent_constraints = [split_cons_bounds(degen_cons, indices_to_constraints, is_con) for degen_cons in list_degen_cons]
+    # Some degeneracy methods return a list holding one empty set when there is no dependency
+    filter!(s -> !(isempty(s.constraints) && isempty(s.bounds)), dependent_constraints)
 
-    return (direction_solution = direction_return, dependent_constraints = dependent_constraints) # TODO find a smarter way to transmit the direction information
+    holds = direction_return.holds && isempty(dependent_constraints)
+
+    return (holds = holds, direction_solution = direction_return, dependent_constraints = dependent_constraints)
 end
 
 

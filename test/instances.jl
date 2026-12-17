@@ -36,6 +36,83 @@ end
 
 
 
+#=
+    Toy problem with a known closed-form KKT point, used to test
+    the KKT residual checker and the active set identification:
+
+    min   (x1 - 3)² + (x2 - 2)² + (x3 - 2)²
+    s.t.  -10 ≤ x1 + x2 ≤ 2      (range,    active at its upper bound)
+          x2 - x1 ≥ -10          (lower,    inactive)
+          x3 - x2 == -0.5        (equality)
+          x1 ≤ 0.5               (bound,    active)
+          x3 ≥ -5                (bound,    inactive)
+
+    Solution: x = (0.5, 1.5, 1.0), with multipliers (convention ∇f + Jᵀy - zl + zu = 0)
+    y_rng = 3, y_low = 0, y_eq = 2, zl = 0, zu = (2, 0, 0).
+    Strict complementarity and LICQ hold at the solution.
+=#
+function kkt_toy_model()
+    model = Model()
+    lvar = [-Inf, -Inf, -5.0]
+    uvar = [0.5, Inf, Inf]
+    @variable(model, lvar[i] <= x[i = 1:3] <= uvar[i], start = 0.0)
+    @objective(model, Min, (x[1] - 3)^2 + (x[2] - 2)^2 + (x[3] - 2)^2)
+    @constraint(model, -10 <= x[1] + x[2] <= 2)
+    @constraint(model, x[2] - x[1] >= -10)
+    @constraint(model, x[3] - x[2] == -0.5)
+    return MathOptNLPModel(model)
+end
+
+# Exact primal-dual solution of `kkt_toy_model`, with the same fields as MadNLP's results
+function kkt_toy_solution(nlp)
+    y = zeros(3)
+    y[only(nlp.meta.jrng)] = 3.0
+    y[only(nlp.meta.jlow)] = 0.0
+    y[only(nlp.meta.jfix)] = 2.0
+    return (
+        solution = [0.5, 1.5, 1.0],
+        multipliers = y,
+        multipliers_L = zeros(3),
+        multipliers_U = [2.0, 0.0, 0.0],
+    )
+end
+
+# Unconstrained problem: no constraints, no bounds
+function unconstrained_model()
+    model = Model()
+    @variable(model, x[1:2], start = 0.0)
+    @objective(model, Min, (x[1] - 1)^2 + (x[2] + 1)^2)
+    return MathOptNLPModel(model)
+end
+
+# LICQ fails but MFCQ holds at the solution x = (0, 0): three active constraints in ℝ²
+function licq_fails_mfcq_holds_model()
+    model = Model()
+    @variable(model, x[1:2] >= 0)
+    @objective(model, Min, x[1] + x[2])
+    @constraint(model, x[1] + x[2] >= 0)
+    return MathOptNLPModel(model)
+end
+
+# Two identical equality constraints: MFCQ fails everywhere
+function dependent_equalities_model()
+    model = Model()
+    @variable(model, x[1:2])
+    @objective(model, Min, x[1]^2 + x[2]^2)
+    @constraint(model, x[1] + x[2] == 1)
+    @constraint(model, x[1] + x[2] == 1)
+    return MathOptNLPModel(model)
+end
+
+# Equality constraint whose gradient vanishes at its only feasible point x1 = 0
+function zero_gradient_equality_model()
+    model = Model()
+    @variable(model, x[1:2])
+    @objective(model, Min, x[1] + x[2]^2)
+    @constraint(model, x[1]^2 == 0)
+    return MathOptNLPModel(model)
+end
+
 function degenerate_bt4_model()
     x0 = [
         4.0382,

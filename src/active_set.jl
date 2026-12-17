@@ -97,7 +97,7 @@ The following default values are set:
 -`silent`: true
 -`tol`: 1e-8
 -`solver_options`: () i.e. none
--`M`: NaN which is replaced by 10*max(norm(λ_ineq, Inf), norm(c_ineq, Inf)) when the associated find_active() is used, with c_ineq is the inequality constraints and λ_ineq their associated multipliers
+-`M`: NaN which is replaced by 10*max(norm(λ, Inf), norm(c_ineq, Inf), 1) when the associated find_active() is used, with c_ineq the inequality constraints and λ all the multipliers
 -`β`: NaN which is replaced by 1/(m+n) when the associated find_active() is used, with n the number of variables and m of constraints
 -`σ`: 0.75
 """
@@ -312,7 +312,8 @@ function find_active(nlp, results, method::PrimalDualActiveSetLPEC)
 
     # Parameter calculation
     if isnan(method.M)
-        M = 10* max(norm(c_ineq, Inf), norm(y, Inf), norm(zu, Inf), norm(zl, Inf))
+        # Floor at 1: M = 0 (e.g. at an exact solution with zero multipliers) would make the LPEC degenerate
+        M = 10 * max(norm(c_ineq, Inf), norm(y, Inf), norm(zu, Inf), norm(zl, Inf), 1)
     else
         M = method.M
     end
@@ -356,11 +357,11 @@ function find_active(nlp, results, method::PrimalDualActiveSetLPEC)
     if n_ineq != 0
         @variable(model,  λ_ineq[1:n_ineq] >= 0)
         @variable(model, s[1:n_ineq])
-        @variable(model, y[1:n_ineq], Bin)
+        @variable(model, ζ[1:n_ineq], Bin)
         set_lower_bound.(s, max.(c_ineq, zeros(n_ineq)))
 
-        @constraint(model, -c_ineq - s .<= -c_ineq .* y)
-        @constraint(model, λ_ineq - s .<= M*(1 .- y))
+        @constraint(model, -c_ineq - s .<= -c_ineq .* ζ)
+        @constraint(model, λ_ineq - s .<= M*(1 .- ζ))
 
 
         @expression(model, Jtprod_ineq, Jt_ineq * λ_ineq)

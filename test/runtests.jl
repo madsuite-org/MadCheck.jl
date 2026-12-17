@@ -6,45 +6,13 @@ using MadCheck
 using HiGHS
 using JSOSolvers
 using Random
+using SparseArrays
+using LinearAlgebra
 
 include("instances.jl")
 
-@testset "Test KKT residual checker" begin
-    nlp = hs15_model()
-    results = madnlp(nlp; print_level=MadNLP.ERROR)
-
-    chk = MadCheck.check_kkt_residuals(nlp, results)
-    @test chk.inf_du <= 1e-8
-    @test chk.inf_pr <= 1e-8
-    @test chk.inf_cc_var <= 1e-8
-    @test chk.inf_cc_con <= 1e-8
-end
-
-@testset "Test active set detection" begin
-    nlp = hs15_model()
-    results = madnlp(nlp; print_level=MadNLP.ERROR)
-
-    n = NLPModels.get_nvar(nlp)
-
-    Random.seed!(20)
-    new_point = deepcopy(results)
-    max_dist = 1e-3
-    for i in 1:n
-        noise = 2*Random.rand() - 1
-        new_point.solution[i] += (max_dist*noise)/n
-    end
-
-    active_solution = MadCheck.find_active(nlp, results,MadCheck.BasicActiveSet())
-
-    active_LP_P = MadCheck.find_active(nlp, new_point, MadCheck.PrimalActiveSetLP(HiGHS.Optimizer, 4*max_dist/n))
-    active_LPEC = MadCheck.find_active(nlp, new_point, MadCheck.PrimalDualActiveSetLPEC(HiGHS.Optimizer))
-    active_LPEC_A = MadCheck.find_active(nlp, new_point, MadCheck.ApproximatePrimalDualActiveSetLPEC(HiGHS.Optimizer))
-
-    @test Set(active_LP_P.active) == Set(active_solution.active) && Set(active_LP_P.active_boundary) == Set(active_solution.active_boundary)
-    @test Set(active_LPEC.active) == Set(active_solution.active) && Set(active_LPEC.active_boundary) == Set(active_solution.active_boundary)
-    @test Set(active_LPEC_A.active) == Set(active_solution.active) && Set(active_LPEC_A.active_boundary) == Set(active_solution.active_boundary)
-end
-
+include("test_kkt.jl")
+include("test_active_set.jl")
 
 @testset "Test LICQ verification" begin
     nlp = degenerate_bt4_model()
@@ -105,21 +73,7 @@ end
         dm_30303.bounds.sq == []
 end
 
-@testset "Test MFCQ verification" begin
-    nlp = degen_30303_model()
-    results = madnlp(nlp; print_level=MadNLP.ERROR)
-
-    primal_dir_degen_cons_30303 = MadCheck.check_MFCQ(nlp, results, MadCheck.ApproximatePrimalDualActiveSetLPEC(HiGHS.Optimizer), MadCheck.DegenJacSVD(), MadCheck.MFCQDirectionPrimal(HiGHS.Optimizer))
-    dual_dir_degen_cons_30303 = MadCheck.check_MFCQ(nlp, results, MadCheck.ApproximatePrimalDualActiveSetLPEC(HiGHS.Optimizer), MadCheck.DegenJacSVD(), MadCheck.MFCQDirectionDual(HiGHS.Optimizer))
-
-        @test primal_dir_degen_cons_30303.dependent_constraints == []
-    d_sol, t_sol =  primal_dir_degen_cons_30303.direction_solution
-    @test minimum(t_sol) < 1e-8
-
-    @test dual_dir_degen_cons_30303.dependent_constraints == []
-    λ_sol =  dual_dir_degen_cons_30303.direction_solution
-    @test maximum(λ_sol) >= 1e-8
-end
+include("test_mfcq.jl")
 
 @testset "Test SCS verification" begin
     tol = 1e-7
@@ -134,31 +88,6 @@ end
     results = madnlp(nlp; print_level=MadNLP.ERROR)
     chk = MadCheck.check_SCS(nlp, results, tol)
     @test length(chk.bounds) + length(chk.constraints) == 0
-end
-
-@testset "Test active set detection" begin
-    nlp = hs15_model()
-    results = madnlp(nlp; print_level=MadNLP.ERROR)
-
-    n = NLPModels.get_nvar(nlp)
-
-    Random.seed!(20)
-    new_point = deepcopy(results)
-    max_dist = 1e-3
-    for i in 1:n
-        noise = 2*Random.rand() - 1
-        new_point.solution[i] += (max_dist*noise)/n
-    end
-
-    active_solution = MadCheck.find_active(nlp, results,MadCheck.BasicActiveSet())
-
-    active_LP_P = MadCheck.find_active(nlp, new_point, MadCheck.PrimalActiveSetLP(HiGHS.Optimizer, 4*max_dist/n))
-    active_LPEC = MadCheck.find_active(nlp, new_point, MadCheck.PrimalDualActiveSetLPEC(HiGHS.Optimizer))
-    active_LPEC_A = MadCheck.find_active(nlp, new_point, MadCheck.ApproximatePrimalDualActiveSetLPEC(HiGHS.Optimizer))
-
-    @test Set(active_LP_P.active) == Set(active_solution.active) && Set(active_LP_P.active_boundary) == Set(active_solution.active_boundary)
-    @test Set(active_LPEC.active) == Set(active_solution.active) && Set(active_LPEC.active_boundary) == Set(active_solution.active_boundary)
-    @test Set(active_LPEC_A.active) == Set(active_solution.active) && Set(active_LPEC_A.active_boundary) == Set(active_solution.active_boundary)
 end
 
 @testset "Test SOSC verification" begin
