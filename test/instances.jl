@@ -113,6 +113,30 @@ function zero_gradient_equality_model()
     return MathOptNLPModel(model)
 end
 
+# Convex QP with 10 variables where a lower bound (x1 ≥ 0), an inequality (x2 + x3 ≥ 0)
+# and an equality are active at the solution (the equality pulls all the variables below their
+# targets i/2): the null space of the active Jacobian has dimension 7
+function sosc_qp_model()
+    model = Model()
+    n = 10
+    @variable(model, x[i = 1:n], start = 0.0)
+    set_lower_bound(x[1], 0.0)
+    @objective(model, Min, sum((x[i] - i / 2)^2 for i in 1:n) + 0.3 * x[1] * x[2] - 0.4 * x[3] * x[4] + 0.2 * x[5] * x[9])
+    @constraint(model, x[2] + x[3] >= 0)
+    @constraint(model, sum(x) == 5)
+    return MathOptNLPModel(model)
+end
+
+# x = 0 is a stationary point (with y = 0), but not a minimum: the Hessian
+# diag(2, -2, 2, 2, 2, 2) has negative curvature on the null space of x1 + x2 + x3 = 0
+function sosc_saddle_model()
+    model = Model()
+    @variable(model, x[1:6], start = 0.0)
+    @objective(model, Min, x[1]^2 - x[2]^2 + sum(x[i]^2 for i in 3:6))
+    @constraint(model, x[1] + x[2] + x[3] == 0)
+    return MathOptNLPModel(model)
+end
+
 function degenerate_bt4_model()
     x0 = [
         4.0382,

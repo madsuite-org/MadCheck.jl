@@ -90,24 +90,7 @@ include("test_mfcq.jl")
     @test length(chk.bounds) + length(chk.constraints) == 0
 end
 
-@testset "Test SOSC verification" begin
-    tol = 1e-7
-    nlp = hs15_model()
-    results = madnlp(nlp; print_level = MadNLP.ERROR)
-    sosc_hs15 = MadCheck.check_SOSC(nlp, results, MadCheck.ApproximatePrimalDualActiveSetLPEC(HiGHS.Optimizer), tol)
-
-    nlp = degen_sosc_1_model()
-    results = madnlp(nlp; print_level = MadNLP.ERROR)
-    sosc_1 = MadCheck.check_SOSC(nlp, results, MadCheck.ApproximatePrimalDualActiveSetLPEC(HiGHS.Optimizer), tol)
-
-    nlp = degen_sosc_2_model()
-    results = madnlp(nlp; print_level = MadNLP.ERROR)
-    sosc_2 = MadCheck.check_SOSC(nlp, results, MadCheck.ApproximatePrimalDualActiveSetLPEC(HiGHS.Optimizer), tol)
-
-    @test sosc_hs15 >= tol
-    @test sosc_1 < tol
-    @test sosc_2 < tol
-end
+include("test_sosc.jl")
 
 @testset "Test feasibility problem resolution" begin
     nlp = hs15_model()
