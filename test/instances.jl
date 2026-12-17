@@ -137,6 +137,30 @@ function sosc_saddle_model()
     return MathOptNLPModel(model)
 end
 
+# min (x - 1)² s.t. x ≤ 0.5: the bound is strongly active at x = 0.5, with multiplier zu = 1
+function active_bound_model()
+    model = Model()
+    @variable(model, x <= 0.5, start = 0.0)
+    @objective(model, Min, (x - 1)^2)
+    return MathOptNLPModel(model)
+end
+
+# min (x - 1)² s.t. x ≤ 2: the bound is inactive at the solution x = 1
+function inactive_bound_model()
+    model = Model()
+    @variable(model, x <= 2.0, start = 0.0)
+    @objective(model, Min, (x - 1)^2)
+    return MathOptNLPModel(model)
+end
+
+# Maximization problem (not supported by madcheck)
+function maximization_model()
+    model = Model()
+    @variable(model, 0 <= x <= 1)
+    @objective(model, Max, x)
+    return MathOptNLPModel(model)
+end
+
 function degenerate_bt4_model()
     x0 = [
         4.0382,

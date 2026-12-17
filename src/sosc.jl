@@ -8,7 +8,7 @@
 
     H is never assembled. Its spectrum is probed with Arpack, using two operators applied
     through solves with the augmented system of a MadCore `SparseKKTSystem`. The KKT system is the
-    one of the quadratic program `min ½ dᵀ W d s.t. J d = 0` (see `SOSCQuadraticModel`):
+    one of the quadratic program `min ½ dᵀ W d s.t. J d = 0` (see `StationaryModel`):
         [W + pr_diag   Jᵀ     ]
         [J             du_diag ]
     Its sparsity pattern is analyzed once, and it is assembled and factorized twice with MadCore's
@@ -46,13 +46,13 @@ const _SOSC_MIN_ARPACK_DIM = 5
     Sparse KKT system of the quadratic program min ½ dᵀ W d s.t. J d = 0, built with MadCore
 =#
 """
-    SOSCKKTSystem
+    StationaryKKTSystem
 
-Wrap the MadCore `SparseKKTSystem` of [`SOSCQuadraticModel`](@ref), with the values of the Hessian
+Wrap the MadCore `SparseKKTSystem` of [`StationaryModel`](@ref), with the values of the Hessian
 block and a right-hand side buffer. The same KKT system (and the same symbolic analysis) is used for
 the projection system `[I Jᵀ; J 0]` and for the augmented system `[W Jᵀ; J 0]`.
 """
-struct SOSCKKTSystem{KKT, CB, VT}
+struct StationaryKKTSystem{KKT, CB, VT}
     kkt::KKT
     cb::CB
     hess_values::VT                     # nonzeros of the lower triangle of W, in the order of the KKT system
@@ -61,9 +61,9 @@ struct SOSCKKTSystem{KKT, CB, VT}
     m::Int
 end
 
-function SOSCKKTSystem(W_low::SparseMatrixCSC, J::SparseMatrixCSC; linear_solver = MadCore.MumpsSolver)
+function StationaryKKTSystem(W_low::SparseMatrixCSC, J::SparseMatrixCSC; linear_solver = MadCore.MumpsSolver)
     n, m = size(W_low, 1), size(J, 1)
-    qp = SOSCQuadraticModel(W_low, J)
+    qp = StationaryModel(W_low, J)
     cb = MadCore.create_callback(MadCore.SparseCallback, qp)
     kkt = MadCore.create_kkt_system(MadCore.SparseKKTSystem, cb, linear_solver)
     MadCore.initialize!(kkt)
@@ -77,11 +77,11 @@ function SOSCKKTSystem(W_low::SparseMatrixCSC, J::SparseMatrixCSC; linear_solver
     MadCore.compress_hessian!(kkt)
 
     rhs = MadCore.UnreducedKKTVector(kkt)
-    return SOSCKKTSystem(kkt, cb, copy(kkt.hess), rhs, n, m)
+    return StationaryKKTSystem(kkt, cb, copy(kkt.hess), rhs, n, m)
 end
 
 # Assemble the matrix [α W + β I, Jᵀ; J, 0] and factorize it with MadCore's linear solver
-function _assemble_and_factorize!(S::SOSCKKTSystem, α, β)
+function _assemble_and_factorize!(S::StationaryKKTSystem, α, β)
     kkt = S.kkt
     kkt.hess .= α .* S.hess_values
     fill!(kkt.pr_diag, β)
@@ -95,12 +95,12 @@ function _assemble_and_factorize!(S::SOSCKKTSystem, α, β)
 end
 
 # Projection system [I Jᵀ; J 0]
-factorize_projection!(S::SOSCKKTSystem) = _assemble_and_factorize!(S, 0.0, 1.0)
+factorize_projection!(S::StationaryKKTSystem) = _assemble_and_factorize!(S, 0.0, 1.0)
 # Augmented system [W Jᵀ; J 0]
-factorize_augmented!(S::SOSCKKTSystem) = _assemble_and_factorize!(S, 1.0, 0.0)
+factorize_augmented!(S::StationaryKKTSystem) = _assemble_and_factorize!(S, 1.0, 0.0)
 
 # Operator x ↦ primal part of K⁻¹ [x; 0], for the matrix K currently factorized in S
-function _kkt_solve_operator(S::SOSCKKTSystem)
+function _kkt_solve_operator(S::StationaryKKTSystem)
     f! = function (y, x)
         fill!(MadCore.full(S.rhs), 0.0)
         MadCore.primal(S.rhs) .= x
@@ -112,7 +112,7 @@ function _kkt_solve_operator(S::SOSCKKTSystem)
 end
 
 # Product with W, using the compressed Hessian stored in the KKT system
-hessian_operator(S::SOSCKKTSystem) = Symmetric(S.kkt.hess_com, :L)
+hessian_operator(S::StationaryKKTSystem) = Symmetric(S.kkt.hess_com, :L)
 
 # Deterministic start vector, projected with op
 function _start_vector(op)
@@ -127,7 +127,7 @@ end
 
 Probe the spectrum of the reduced Hessian `Zᵀ W Z`, where `Z` is a basis of the null space of `J`,
 without assembling it, using Arpack iterations on operators applied through the augmented system
-`[W Jᵀ; J 0]`, stored in a MadCore `SparseKKTSystem` (see [`SOSCKKTSystem`](@ref) and the comments
+`[W Jᵀ; J 0]`, stored in a MadCore `SparseKKTSystem` (see [`StationaryKKTSystem`](@ref) and the comments
 at the top of `SOSC.jl`).
 
 `W` is the symmetric `n × n` Hessian (either triangle or both can be stored), `J` the `m × n` Jacobian.
@@ -181,7 +181,7 @@ function sosc_reduced_hessian(
     end
 
     status = :success
-    S = SOSCKKTSystem(W_low, J; linear_solver = linear_solver)
+    S = StationaryKKTSystem(W_low, J; linear_solver = linear_solver)
     W_op = hessian_operator(S)
 
     # Stage A: smallest eigenvalue with the projected operator P W P + γ (I - P)
@@ -263,43 +263,56 @@ function sosc_reduced_hessian(
 end
 
 """
-    check_SOSC(nlp, results, active_method, tol; kwargs...)
+    check_SOSC(nlp, x, y, zl, zu, active::ActiveSet; tol = 1e-8, scs_tol = 1e-6, scs_factor = 100.0, kwargs...)
 
-Check the second-order sufficient conditions at the KKT point stored in `results`, assuming strict
-complementarity (an error is raised if it does not hold): the Hessian of the Lagrangian must be positive
-definite on the null space of the Jacobian of the equality and active constraints.
+Check the second-order sufficient conditions at the KKT point `(x, y, zl, zu)`, for the active set `active`, assuming
+strict complementarity (an error is raised if [`check_SCS`](@ref) with `scs_tol` and `scs_factor` fails): the Hessian of
+the Lagrangian must be positive definite on the null space of the Jacobian of the equality and active constraints.
 
-Fixed variables and variables at an active bound are eliminated; the spectrum of the reduced Hessian is then
-probed with Arpack without assembling it, see [`sosc_reduced_hessian`](@ref), which also documents the keyword
-arguments (`linear_solver`, `nev`, `arpack_tol`, `maxiter`).
+Fixed variables and variables at an active bound are eliminated; the spectrum of the reduced Hessian is then probed with
+Arpack without assembling it, see [`sosc_reduced_hessian`](@ref), which also documents the keyword arguments
+(`linear_solver`, `nev`, `arpack_tol`, `maxiter`). When the linear solver computes the inertia, the verdict is cross-checked
+with the inertia of the augmented system `[W Jᵀ; J 0]`: by Sylvester's law of inertia, the SOSC holds iff it is
+`(n_free, 0, m)` (positive, zero, negative eigenvalues), with `m` the rank of `J`.
 
-Return the named tuple of [`sosc_reduced_hessian`](@ref), with `direction` expressed in the space of all the variables.
+Return the named tuple of [`sosc_reduced_hessian`](@ref), with `direction` expressed in the space of all the variables, and
+the extra field `inertia_holds` (`nothing` if the inertia is not available). If both verdicts disagree, `status` is `:inconclusive`.
 """
-function check_SOSC(nlp, results, active_method::AbstractActiveSetMethod, tol::Float64; kwargs...)
-    SCS = check_SCS(nlp, results, tol)
-    n_scs = length(SCS.bounds) + length(SCS.constraints)
-    if n_scs != 0
-        error("Strict complementarity is not verified: $(n_scs) constraints/bounds do not verify SCS")
+function check_SOSC(
+    nlp, x, y, zl, zu, active::ActiveSet;
+    tol = 1e-8, scs_tol = 1e-6, scs_factor = 100.0, kwargs...,
+)
+    scs = check_SCS(nlp, x, y, zl, zu; tol = scs_tol, factor = scs_factor)
+    if !scs.holds
+        error("Strict complementarity is not verified: weakly active constraints $(scs.weakly_active_constraints), " *
+              "weakly active bounds $(scs.weakly_active_bounds)")
     end
 
-    x = results.solution
-    y = results.multipliers
-    active, active_boundary = find_active(nlp, results, active_method)
-    form = standard_form(nlp, x)
-    n = form.nvar
-
+    n = NLPModels.get_nvar(nlp)
     # Free variables: neither fixed nor at an active bound
-    free = setdiff(1:n, form.ifix, active_boundary)
-    J = form.jac[vcat(form.jfix, active), free]
+    free = setdiff(1:n, nlp.meta.ifix, active_bounds(active))
+    rows = vcat(nlp.meta.jfix, active_constraints(active))
+    J = NLPModels.get_ncon(nlp) > 0 ? sparse(NLPModels.jac(nlp, x))[rows, free] : spzeros(0, length(free))
 
     Wi, Wj = NLPModels.hess_structure(nlp)
-    Wx = NLPModels.hess_coord(nlp, x, y)
+    Wx = NLPModels.get_ncon(nlp) > 0 ? NLPModels.hess_coord(nlp, x, y) : NLPModels.hess_coord(nlp, x)
     W = tril(sparse(Wi, Wj, Wx, n, n) + sparse(Wj, Wi, Wx, n, n)) # lower triangle, whatever triangle is returned
     W = W - Diagonal(diag(W)) / 2                                # diagonal was counted twice
 
     res = sosc_reduced_hessian(W[free, free], J; tol = tol, kwargs...)
 
+    nf = length(free)
+    inertia_holds = res.inertia === nothing ? nothing : res.inertia == (nf, 0, nf - res.dim_nullspace)
+    status = res.status
+    if inertia_holds !== nothing && status == :success && inertia_holds != res.holds
+        status = :inconclusive
+    end
+
     direction = zeros(n)
     isempty(res.direction) || (direction[free] .= res.direction)
-    return merge(res, (direction = isempty(res.direction) ? Float64[] : direction,))
+    return merge(res, (
+        direction = isempty(res.direction) ? Float64[] : direction,
+        inertia_holds = inertia_holds,
+        status = status,
+    ))
 end

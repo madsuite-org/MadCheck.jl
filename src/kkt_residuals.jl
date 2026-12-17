@@ -5,12 +5,11 @@
 _cc_residual(slack, mult) = abs(min(slack, mult))
 
 """
-    check_kkt_residuals(nlp, results)
+    check_kkt_residuals(nlp, x, y, zl, zu)
 
-Check if the KKT conditions are satisfied in the solution stored inside `results`.
-
-`results` must have the fields `solution`, `multipliers`, `multipliers_L` and `multipliers_U`
-(e.g. the output of MadNLP). The multipliers follow MadNLP's sign convention:
+Check if the KKT conditions are satisfied at the primal-dual point `(x, y, zl, zu)`, where `y` are
+the multipliers of the constraints and `zl`, `zu` those of the lower and upper bounds on the variables.
+The multipliers follow MadNLP's sign convention:
 ```
 ∇f(x) + J(x)ᵀ y - zl + zu = 0,     zl ≥ 0,  zu ≥ 0,
 ```
@@ -23,12 +22,7 @@ Return a named-tuple with four attributes, all measured in the infinity norm:
 - `inf_cc_con`: violation of the generic inequality constraints' complementarity conditions, including the sign of `y`
 
 """
-function check_kkt_residuals(nlp::NLPModels.AbstractNLPModel{T}, results) where {T}
-    x = results.solution
-    y = results.multipliers
-    zl = results.multipliers_L
-    zu = results.multipliers_U
-
+function check_kkt_residuals(nlp::NLPModels.AbstractNLPModel{T}, x, y, zl, zu) where {T}
     g = NLPModels.grad(nlp, x)
     jtv = NLPModels.jtprod(nlp, x, y)
 
