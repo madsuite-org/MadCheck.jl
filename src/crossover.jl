@@ -25,6 +25,8 @@ Fields:
 -`regularized`: `true` if the KKT matrix was singular and had to be regularized (e.g. when LICQ fails)
 -`released`, `added`: constraints and bounds whose activity was inconsistent at the last crossover
   (multiplier with a wrong sign or zero, resp. violated dropped constraint); empty when `status == :success`
+-`kkt`: the MadCore KKT system of the last crossover ([`StationaryKKTSystem`](@ref)), evaluated at `(x, y)`. It is
+  reused by [`check_LICQ`](@ref) and [`check_SOSC`](@ref): `check_LICQ(result.kkt)`, `check_SOSC(result.kkt)`.
 """
 struct CrossoverResult{T}
     status::Symbol
@@ -39,42 +41,36 @@ struct CrossoverResult{T}
     regularized::Bool
     released::ActiveSet
     added::ActiveSet
+    kkt::StationaryKKTSystem
 end
 
 _is_singular(ls) = !MadCore.is_factorized(ls) || (MadCore.is_inertia(ls) && MadCore.inertia(ls)[2] > 0)
 
-_free_variables(cb, n) = cb.fixed_handler isa MadCore.MakeParameter ? collect(cb.fixed_handler.free) : collect(1:n)
-
 # Newton's method on the KKT conditions of ActiveSetModel(nlp, active), started from (x0, y0)
 function _newton_crossover(nlp, x0, y0, active::ActiveSet; tol, max_iter, linear_solver, regularization)
     T = eltype(x0)
-    model = ActiveSetModel(nlp, active; x0 = x0)
-    n, m = NLPModels.get_nvar(model), NLPModels.get_ncon(model)
+    # MadCore KKT system of the equality-constrained problem; it is returned, evaluated at the final point
+    S = StationaryKKTSystem(nlp, x0, y0, active; linear_solver = linear_solver)
+    model, kkt, cb = S.model, S.kkt, S.cb
+    free, m = S.free, S.m
     b = model.meta.lcon
-    fixed = findall(model.meta.lvar .== model.meta.uvar)
-    free = setdiff(1:n, fixed)
+    fixed = setdiff(1:S.nvar, free)
 
-    x = copy(x0)
+    x = Vector{T}(x0)
     x[fixed] .= model.meta.lvar[fixed]
-    yk = Vector{T}(y0[model.rows])
+    yk = Vector{T}(y0[S.rows])
     regularized = false
     iter = 0
-    status = :not_converged
 
     if isempty(free)
         # Every variable is fixed: there is nothing to solve for, the point is a solution iff c(x) = b
         c = zeros(T, m)
         NLPModels.cons!(model, x, c)
         res = norm(c .- b, Inf)
-        status = res <= tol ? :success : :not_converged
     else
-        cb = MadCore.create_callback(MadCore.SparseCallback, model; fixed_variable_treatment = MadCore.MakeParameter)
-        @assert _free_variables(cb, n) == free
-        kkt = MadCore.create_kkt_system(MadCore.SparseKKTSystem, cb, linear_solver)
-        MadCore.initialize!(kkt)
         nf = length(free)
         g, c, jty = zeros(T, nf), zeros(T, m), zeros(T, nf)
-        rhs = MadCore.UnreducedKKTVector(kkt)
+        rhs = S.rhs
 
         # Residual of the KKT conditions at (xf, y); leaves g = ∇L, c = c(x) - b and the Jacobian in kkt
         function residual!(xf, y)
@@ -132,15 +128,18 @@ function _newton_crossover(nlp, x0, y0, active::ActiveSet; tol, max_iter, linear
                 break
             end
         end
-        status = res <= tol ? :success : :not_converged
         x[free] .= xf
+        # Jacobian and Hessian of the KKT system at the final point, for the LICQ and SOSC checks
+        evaluate!(S, xf, yk)
     end
+    status = res <= tol ? :success : :not_converged
 
     # Multipliers in the original problem
     y = zeros(T, NLPModels.get_ncon(nlp))
-    y[model.rows] .= yk
+    y[S.rows] .= yk
     zl, zu = _bound_multipliers(nlp, x, y, active)
-    return (status = status, x = x, y = y, zl = zl, zu = zu, iterations = iter, residual = res, regularized = regularized)
+    return (status = status, x = x, y = y, zl = zl, zu = zu, iterations = iter, residual = res,
+            regularized = regularized, kkt = S)
 end
 
 # Bound multipliers from the stationarity of the Lagrangian ∇f + Jᵀy - zl + zu = 0: signed for the
@@ -241,7 +240,7 @@ function crossover(
         iterations += nt.iterations
         regularized |= nt.regularized
         result(status, released = ActiveSet(), added = ActiveSet()) = CrossoverResult(
-            status, nt.x, nt.y, nt.zl, nt.zu, active, iterations, nt.residual, updates, regularized, released, added,
+            status, nt.x, nt.y, nt.zl, nt.zu, active, iterations, nt.residual, updates, regularized, released, added, nt.kkt,
         )
         nt.status == :success || return result(:not_converged)
 

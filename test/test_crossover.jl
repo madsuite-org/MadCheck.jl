@@ -119,6 +119,46 @@ end
         @test isempty(v.added)
     end
 
+    @testset "The KKT system of the crossover is reused for LICQ and SOSC" begin
+        for (model, active_of) in [
+            (kkt_toy_model, nlp -> expected),
+            (sosc_qp_model, nlp -> MadCheck.find_active(nlp, point(madnlp(nlp; print_level = MadNLP.ERROR))..., MadCheck.BasicActiveSet(tol = 1e-6))),
+        ]
+            nlp_k = model()
+            results = madnlp(nlp_k; print_level = MadNLP.ERROR)
+            active = active_of(nlp_k)
+            cr = MadCheck.crossover(nlp_k, results.solution, results.multipliers, active)
+            S = cr.kkt
+            @test S isa MadCheck.StationaryKKTSystem
+            @test S.kkt isa MadCheck.MadCore.SparseKKTSystem
+            # Matrices stored in the KKT system: Jacobian and Hessian at the crossover point, on the free variables
+            @test S.free == setdiff(1:NLPModels.get_nvar(nlp_k), MadCheck.active_bounds(cr.active_set))
+            @test Matrix(MadCheck.jacobian(S)) ≈ Matrix(NLPModels.jac(nlp_k, cr.x))[S.rows, S.free]
+            H = Matrix(NLPModels.hess(nlp_k, cr.x, cr.y))[S.free, S.free]
+            @test Matrix(Symmetric(MadCheck.hessian_lower(S), :L)) ≈ H
+            # No function evaluation for the LICQ and SOSC checks
+            NLPModels.reset!(nlp_k)
+            licq = MadCheck.check_LICQ(S)
+            sosc = MadCheck.check_SOSC(S)
+            @test NLPModels.neval_jac(nlp_k) == 0 && NLPModels.neval_hess(nlp_k) == 0
+            @test NLPModels.neval_cons(nlp_k) == 0 && NLPModels.neval_grad(nlp_k) == 0
+            # Same results as the stand-alone checks, which build their own KKT system
+            licq_ref = MadCheck.check_LICQ(nlp_k, cr.x, cr.active_set)
+            sosc_ref = MadCheck.check_SOSC(nlp_k, cr.x, cr.y, cr.zl, cr.zu, cr.active_set)
+            @test licq.holds == licq_ref.holds && licq.inertia == licq_ref.inertia
+            @test sosc.holds == sosc_ref.holds
+            @test sosc.λmin ≈ sosc_ref.λmin
+            @test sosc.inertia == sosc_ref.inertia
+        end
+        # No free variable: no MadCore KKT system, the LICQ fails if a constraint remains
+        cr = MadCheck.crossover(licq_fails_mfcq_holds_model(), [0.0, 0.0], [-0.5], MadCheck.ActiveSet(lower_constraints = [1], lower_bounds = [1, 2]))
+        @test cr.kkt.kkt === nothing
+        licq = MadCheck.check_LICQ(cr.kkt)
+        @test !licq.holds
+        @test licq.dependent_constraints == [(constraints = [1], bounds = Int[])]
+        @test MadCheck.check_SOSC(cr.kkt).holds   # trivial null space
+    end
+
     @testset "Special cases" begin
         # Dependent equality constraints: the KKT matrix is singular and regularized
         nlp_d = dependent_equalities_model()

@@ -24,6 +24,7 @@ include("active_set.jl")
 # Linear algebra on the KKT systems, with MadCore
 include("Models/active_set_model.jl")
 include("Models/stationary_model.jl")
+include("stationary_kkt.jl")
 include("crossover.jl")
 
 # Constraint qualifications and second-order conditions

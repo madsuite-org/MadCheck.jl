@@ -39,10 +39,11 @@ include("test_crossover.jl")
             @test r_dh.dependent_constraints == [(constraints = [2, 3], bounds = [])]
         end
     end
-    # Dulmage-Mendelsohn: structural analysis only
+    # Dulmage-Mendelsohn: structural analysis only. The bounds x1 ≥ 0 and x2 ≥ 0 of degen_30303 are active:
+    # x1 and x2 are eliminated, and the constraints 2 and 3 depend only on x3
     @test isempty(licq(degenerate_bt4_model, MadCheck.DegenJacDulmageMendelsohn()).dependent_constraints)
     dm = only(licq(degen_30303_model, MadCheck.DegenJacDulmageMendelsohn()).dependent_constraints)
-    @test Set(dm.constraints) == Set([2, 3]) && Set(dm.bounds) == Set([1, 2])
+    @test Set(dm.constraints) == Set([2, 3]) && isempty(dm.bounds)
 
     # LICQ holds: inertia of [I Jᵀ; J 0] computed with MadCore
     nlp = kkt_toy_model()

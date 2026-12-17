@@ -37,47 +37,59 @@ function _dependent_sets(J_work, indices, is_con, method)
 end
 
 """
-    check_LICQ(nlp, x, active::ActiveSet; degeneracy_method = DegenJacQR(), linear_solver = MadCore.MumpsSolver)
+    check_LICQ(S::StationaryKKTSystem; degeneracy_method = DegenJacQR())
 
-Check the linear independence constraint qualification at `x`, for the active set `active`.
+Check the linear independence constraint qualification with the KKT system `S` of the equality-constrained problem
+obtained from an active set (see [`StationaryKKTSystem`](@ref)). In [`madcheck`](@ref), `S` is the KKT system returned by
+the crossover: no function is evaluated, and the MadCore KKT system (with its symbolic analysis) is reused.
 
 Eliminating the fixed variables and the variables at an active bound, the LICQ holds iff the Jacobian `J` of the equality
 and active constraints, restricted to the free variables, has full row rank, i.e. iff the matrix `[I Jᵀ; J 0]` is
-nonsingular with inertia `(n_free, 0, m)`. This matrix is factorized with MadCore (see [`StationaryKKTSystem`](@ref)).
-The method `degeneracy_method` (see `jacobian_degeneracy.jl`) is also applied to the full working Jacobian
-(see [`build_work_jacobian`](@ref)), to identify the dependent constraints and bounds.
+nonsingular with inertia `(n_free, 0, m)`. This matrix is assembled and factorized in `S` with MadCore.
+The method `degeneracy_method` (see `jacobian_degeneracy.jl`) is also applied to `J`, to identify the dependent constraints.
+As the bounds are eliminated, a dependent set lists the constraints whose gradients, restricted to the free variables,
+are linearly dependent (its field `bounds` is empty); use [`build_work_jacobian`](@ref) and [`find_degenerate`](@ref)
+for an analysis that includes the bounds.
 
 Return a named tuple with the fields
 -`holds`: `true` if the LICQ holds (nonsingular matrix with the right inertia, and no dependent set found)
--`inertia`: inertia of `[I Jᵀ; J 0]` (`nothing` if it is not computed)
--`dependent_constraints`: list of named tuples `(constraints, bounds)`, each one a set of dependent constraints and bounds
+-`inertia`: inertia `(npos, nzero, nneg)` of `[I Jᵀ; J 0]` (`nothing` if it is not computed)
+-`dependent_constraints`: list of named tuples `(constraints, bounds)`, each one a set of dependent constraints
+"""
+function check_LICQ(S::StationaryKKTSystem; degeneracy_method::AbstractDegenJacMethod = DegenJacQR())
+    nf, m = S.n, S.m
+    inertia = nothing
+    if m == 0
+        return (holds = true, inertia = inertia, dependent_constraints = NamedTuple{(:constraints, :bounds), Tuple{Vector{Int}, Vector{Int}}}[])
+    elseif nf == 0
+        # Every variable is eliminated: the gradients of the constraints vanish on the free variables
+        return (holds = false, inertia = inertia, dependent_constraints = [(constraints = copy(S.rows), bounds = Int[])])
+    end
+    rank_ok = if m > nf
+        false
+    else
+        fact = factorize_projection!(S)
+        inertia = fact.inertia
+        !fact.singular && (inertia === nothing || inertia == (nf, 0, m))
+    end
+    dependent = _dependent_sets(jacobian(S), S.rows, trues(m), degeneracy_method)
+    return (holds = rank_ok && isempty(dependent), inertia = inertia, dependent_constraints = dependent)
+end
+
+"""
+    check_LICQ(nlp, x, active::ActiveSet; degeneracy_method = DegenJacQR(), linear_solver = MadCore.MumpsSolver)
+
+Check the linear independence constraint qualification at `x`, for the active set `active`: the KKT system of
+[`ActiveSetModel`](@ref)`(nlp, active)` is built at `x` with MadCore, then [`check_LICQ`](@ref)`(S)` is applied to it.
+After a crossover, call `check_LICQ(result.kkt)` instead to reuse its KKT system.
 """
 function check_LICQ(
     nlp, x, active::ActiveSet;
     degeneracy_method::AbstractDegenJacMethod = DegenJacQR(),
     linear_solver = MadCore.MumpsSolver,
 )
-    n = NLPModels.get_nvar(nlp)
-    free = setdiff(1:n, nlp.meta.ifix, active_bounds(active))
-    rows = vcat(nlp.meta.jfix, active_constraints(active))
-    nf, m = length(free), length(rows)
-
-    inertia = nothing
-    rank_ok = if m == 0
-        true
-    elseif m > nf
-        false
-    else
-        Jr = sparse(NLPModels.jac(nlp, x))[rows, free]
-        S = StationaryKKTSystem(spzeros(nf, nf), Jr; linear_solver = linear_solver)
-        fact = factorize_projection!(S)
-        inertia = fact.inertia
-        !fact.singular && (inertia === nothing || inertia == (nf, 0, m))
-    end
-
-    J_work, indices, is_con = build_work_jacobian(nlp, x, active)
-    dependent = _dependent_sets(J_work, indices, is_con, degeneracy_method)
-    return (holds = rank_ok && isempty(dependent), inertia = inertia, dependent_constraints = dependent)
+    S = StationaryKKTSystem(nlp, x, zeros(NLPModels.get_ncon(nlp)), active; linear_solver = linear_solver)
+    return check_LICQ(S; degeneracy_method = degeneracy_method)
 end
 
 """

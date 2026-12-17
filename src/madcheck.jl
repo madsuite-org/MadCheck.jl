@@ -16,6 +16,8 @@ The diagnosis runs the following stages, and stops at the first one that fails:
 5. LICQ (see [`check_LICQ`](@ref)), and the MFCQ if the LICQ fails (see [`check_MFCQ`](@ref));
 6. if the LICQ holds, SOSC (see [`check_SOSC`](@ref)).
 
+The LICQ and SOSC checks reuse the MadCore KKT system of the crossover, evaluated at the crossover point.
+
 The keyword arguments are the fields of [`MadCheckOptions`](@ref). Return a [`MadCheckReport`](@ref).
 
 Only minimization problems are supported.
@@ -76,7 +78,8 @@ function madcheck(
     end
 
     # 5. Constraint qualifications
-    licq = check_LICQ(nlp, cr.x, cr.active_set; degeneracy_method = opt.degeneracy_method, linear_solver = opt.linear_solver)
+    # The MadCore KKT system of the crossover, evaluated at the crossover point, is reused for the LICQ and the SOSC
+    licq = check_LICQ(cr.kkt; degeneracy_method = opt.degeneracy_method)
     stages = (stages..., licq = licq)
     if !licq.holds
         mfcq = check_MFCQ(nlp, cr.x, cr.active_set; degeneracy_method = opt.degeneracy_method, direction_method = opt.mfcq_method)
@@ -85,10 +88,7 @@ function madcheck(
     end
 
     # 6. Second-order sufficient conditions
-    sosc = check_SOSC(
-        nlp, cr.x, cr.y, cr.zl, cr.zu, cr.active_set;
-        tol = opt.sosc_tol, scs_tol = opt.scs_tol, scs_factor = opt.scs_factor, linear_solver = opt.linear_solver,
-    )
+    sosc = check_SOSC(cr.kkt; tol = opt.sosc_tol)
     status = sosc.holds && sosc.status == :success ? :sosc_holds : :sosc_fails
     return MadCheckReport(status, opt, kkt; stages..., sosc = sosc)
 end
