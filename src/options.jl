@@ -7,9 +7,9 @@ Input point:
 -`kkt_tol = 1e-4`: the point is rejected (status `:not_kkt`) if one of its KKT residuals (see [`check_kkt_residuals`](@ref)) is larger
 
 Strict complementarity (see [`check_SCS`](@ref)): slacks and multipliers below the adaptive threshold
-`τ = max(scs_tol, scs_factor * √μ̂)` are considered zero, with `μ̂` the largest complementarity product at the point.
+`τ = max(scs_tol, scs_factor * √μ̂)` are considered zero, with `μ̂` the average complementarity product at the point.
 -`scs_tol = 1e-6`
--`scs_factor = 100.0`
+-`scs_factor = 10.0`
 
 Active set detection (see [`find_active`](@ref)):
 -`active_set_method = ApproximatePrimalDualActiveSetLPEC(HiGHS.Optimizer)`: one of the methods of Oberlin and Wright, or `BasicActiveSet()`
@@ -34,7 +34,7 @@ Linear algebra:
 Base.@kwdef struct MadCheckOptions
     kkt_tol::Float64 = 1e-4
     scs_tol::Float64 = 1e-6
-    scs_factor::Float64 = 100.0
+    scs_factor::Float64 = 10.0
     active_set_method::AbstractActiveSetMethod = ApproximatePrimalDualActiveSetLPEC(HiGHS.Optimizer)
     crossover_tol::Float64 = 1e-10
     max_newton_iter::Int = 20

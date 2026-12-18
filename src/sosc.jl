@@ -203,7 +203,7 @@ function sosc_reduced_hessian(W::AbstractMatrix, J::AbstractMatrix; tol = 1e-8, 
 end
 
 """
-    check_SOSC(nlp, x, y, zl, zu, active::ActiveSet; tol = 1e-8, scs_tol = 1e-6, scs_factor = 100.0, linear_solver = MadCore.MumpsSolver, kwargs...)
+    check_SOSC(nlp, x, y, zl, zu, active::ActiveSet; tol = 1e-8, scs_tol = 1e-6, scs_factor = 10.0, linear_solver = MadCore.MumpsSolver, kwargs...)
 
 Check the second-order sufficient conditions at the KKT point `(x, y, zl, zu)`, for the active set `active`, assuming
 strict complementarity (an error is raised if [`check_SCS`](@ref) with `scs_tol` and `scs_factor` fails): the Hessian of
@@ -215,7 +215,7 @@ and the returned named tuple. After a crossover, call `check_SOSC(result.kkt)` i
 """
 function check_SOSC(
     nlp, x, y, zl, zu, active::ActiveSet;
-    tol = 1e-8, scs_tol = 1e-6, scs_factor = 100.0, linear_solver = MadCore.MumpsSolver, kwargs...,
+    tol = 1e-8, scs_tol = 1e-6, scs_factor = 10.0, linear_solver = MadCore.MumpsSolver, kwargs...,
 )
     scs = check_SCS(nlp, x, y, zl, zu; tol = scs_tol, factor = scs_factor)
     if !scs.holds

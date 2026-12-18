@@ -461,7 +461,8 @@ function find_active(nlp, x, y, zl, zu, method::ApproximatePrimalDualActiveSetLP
     pos_idx = setdiff(1:n_ineq, neg_idx)
 
     # Parameter calculation
-    K_1 = max(norm(c_ineq, Inf), norm(y, Inf), norm(zl, Inf), norm(zu, Inf))
+    # Floor at 1 and scale by 10: a tight K_1 = ‖y‖∞ clips nearby multipliers and can trigger LP presolve issues
+    K_1 = 10 * max(norm(c_ineq, Inf), norm(y, Inf), norm(zl, Inf), norm(zu, Inf), 1)
 
     if isnan(method.β)
         β = 1/(m+n)
