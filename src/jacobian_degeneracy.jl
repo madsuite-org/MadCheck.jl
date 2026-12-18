@@ -109,7 +109,7 @@ Return
 list of vectors of indices corresponding to dependent sets of rows of Jac
 """
 function find_degenerate(Jac, method::DegenJacSVD)
-    if iszero(Jac)
+    if isempty(Jac)
         return []
     end
 
@@ -151,8 +151,12 @@ Return
 list containing one vector: a set of row indices that are dependent on the other rows
 """
 function find_degenerate(Jac, method::DegenJacQR)
-    if iszero(Jac)
+    if isempty(Jac)
         return []
+    end
+    # Every row of a zero matrix is dependent (QR of a zero sparse matrix is ill-defined)
+    if iszero(Jac)
+        return [collect(1:size(Jac, 1))]
     end
 
     n_jac, n = size(Jac)
@@ -188,8 +192,12 @@ Reference:
 [DowlingandBiegler-2015] Dowling and Biegler - 2015 - Degeneracy Hunter: An Algorithm for Determining Irreducible Sets of Degenerate Constraints in Mathematical Programs
 """
 function find_degenerate(Jac, method::DegenHunterJac)
-    if iszero(Jac)
+    if isempty(Jac)
         return []
+    end
+    # Each zero row is an irreducible degenerate set on its own
+    if iszero(Jac)
+        return [[i] for i in 1:size(Jac, 1)]
     end
 
     n_jac, n = size(Jac)

@@ -1,20 +1,38 @@
 """
     AbstractMFCQDirectionMethod
 
-Base type for methods implemented for checking the direction condition of the MFCQ constraint qualification
+Base type for methods implemented for checking the direction condition of the MFCQ constraint qualification.
+
+The MFCQ holds at `x` if
+1. the gradients of the equality constraints are linearly independent, and
+2. (direction condition) there exists a direction `d` with `J_eq * d = 0` and `J_ineq * d < 0`,
+
+where `J_ineq` is the Jacobian of the active inequality constraints, written with the convention c(x) ≤ 0.
+The methods below check condition 2. Condition 1 is checked in [`check_MFCQ`](@ref) with a degeneracy method.
+
+To make the test independent of the scaling of the constraints, every row of the Jacobian is
+normalized to unit Euclidean norm before solving the subproblem (zero rows are kept as is).
 """
 abstract type AbstractMFCQDirectionMethod end
 
 """
     MFCQDirectionPrimal <: AbstractMFCQDirectionMethod
 
-Composite type for the method based on using a Max linear program to check the direction condition, 
+Composite type for the method checking the direction condition with the linear program
+```
+max_{t,d}   t
+subject to  Ĵ_eq * d == 0
+            Ĵ_ineq * d <= -t
+            -K <= d <= K
+```
+with `Ĵ` the row-normalized Jacobian. The direction condition holds iff `t > 0`; numerically, iff `t > tol * K`.
+
 Contains the following parameters:
 -`silent`: bool setting the optimization solver used to silent (true) or not (false)
 -`tol`: tolerance of the method
 -`linear_program_solver`: solver used for the linear subproblem solved in the method
 -`solver_options`: additional JuMP options to be given to the solver
--`K`: Upper bound on the solution to avoid having the optimal value be infinite if a solution exists
+-`K`: bound on the direction, to keep the linear program bounded
 """
 struct MFCQDirectionPrimal <: AbstractMFCQDirectionMethod
     silent::Bool
@@ -25,7 +43,7 @@ struct MFCQDirectionPrimal <: AbstractMFCQDirectionMethod
 end
 
 """
-    MFCQDirectionPrimal(solver; kwargs...)
+    MFCQDirectionPrimal(linear_program_solver; kwargs...)
 
 Create an MFCQDirectionPrimal where all fields can be specified as keyword arguments, a linear program solver must be provided.
 The following default values are set
@@ -34,184 +52,167 @@ The following default values are set
 -`solver_options`: () i.e. none
 -`K`: 1
 """
-MFCQDirectionPrimal(linear_program_solver::DataType;silent = true, tol = 1e-8, solver_options = (), K = 1) = MFCQDirectionPrimal(silent, tol, linear_program_solver, solver_options, K)
+MFCQDirectionPrimal(linear_program_solver::DataType; silent = true, tol = 1e-8, solver_options = (), K = 1) = MFCQDirectionPrimal(silent, tol, linear_program_solver, solver_options, K)
 
 """
     MFCQDirectionDual <: AbstractMFCQDirectionMethod
 
-Composite type for the method based on using a Max L1 problem in a Big-M MILP formulation to solve the dual formulation of the direction condition, 
+Composite type for the method checking the dual form of the direction condition. By Motzkin's
+theorem of the alternative, the direction condition fails iff there exist `λ_ineq ≥ 0`, `λ_ineq ≠ 0`
+and `λ_eq` such that `J_eqᵀ λ_eq + J_ineqᵀ λ_ineq = 0`. This is tested with the linear program
+```
+max_λ       sum(λ_ineq)
+subject to  Ĵ_eqᵀ λ_eq + Ĵ_ineqᵀ λ_ineq == 0
+            0 <= λ_ineq <= K
+```
+with `Ĵ` the row-normalized Jacobian. Its optimal value is either `0` (the condition holds) or at least `K`
+(the condition fails), and the condition is declared to hold iff the optimal value is `≤ tol * K`.
+
 Contains the following parameters:
 -`silent`: bool setting the optimization solver used to silent (true) or not (false)
 -`tol`: tolerance of the method
--`solver`: solver used for the Big-M MILP subproblem solved in the method
+-`linear_program_solver`: solver used for the linear subproblem solved in the method
 -`solver_options`: additional JuMP options to be given to the solver
--`K`: Upper bound on the solution to avoid having the optimal value be infinite if a non zero solution exist, 2*K is used as the Big-M value
+-`K`: bound on the multipliers of the inequality constraints, to keep the linear program bounded
 """
 struct MFCQDirectionDual <: AbstractMFCQDirectionMethod
     silent::Bool
     tol::Float64
-    solver::DataType
+    linear_program_solver::DataType
     solver_options::Tuple{Vararg{Pair}}
     K::Float64
 end
 
 """
-    MFCQDirectionDual(solver; kwargs...)
+    MFCQDirectionDual(linear_program_solver; kwargs...)
 
-Create an MFCQDirectionDual where all fields can be specified as keyword arguments, a MILP solver must be provided.
+Create an MFCQDirectionDual where all fields can be specified as keyword arguments, a linear program solver must be provided.
 The following default values are set
 -`silent`: true
 -`tol`: 1e-8
 -`solver_options`: () i.e. none
 -`K`: 1
 """
-MFCQDirectionDual(solver::DataType;silent = true, tol = 1e-8, solver_options = (), K = 1) = MFCQDirectionDual(silent, tol, solver, solver_options, K)
+MFCQDirectionDual(linear_program_solver::DataType; silent = true, tol = 1e-8, solver_options = (), K = 1) = MFCQDirectionDual(silent, tol, linear_program_solver, solver_options, K)
 
+# Normalize each row of Jac to unit Euclidean norm. Zero rows are kept as is.
+# Return the normalized matrix and the norms used for the scaling (1 for zero rows).
+function _normalize_rows(Jac)
+    J = sparse(Jac)
+    T = eltype(J)
+    row_norms = zeros(T, size(J, 1))
+    rows = rowvals(J)
+    vals = nonzeros(J)
+    for k in eachindex(vals)
+        row_norms[rows[k]] += vals[k]^2
+    end
+    row_norms .= sqrt.(row_norms)
+    row_norms[iszero.(row_norms)] .= one(T)
+    return Diagonal(one(T) ./ row_norms) * J, row_norms
+end
+
+function _check_K(K)
+    if K <= 0
+        throw(DomainError(K, " K must be positive"))
+    end
+end
+
+function _mfcq_model(solver, solver_options, silent)
+    model = Model(optimizer_with_attributes(solver, solver_options...))
+    if silent
+        set_silent(model)
+    end
+    return model
+end
 
 """
     check_MFCQ_direction(Jac, n_eq, method::MFCQDirectionPrimal)
 
-Solves the problem
-```
-max_{t,d}   t
-subject to  Jac_eq * d == 0     Jac_eq the jacobian of equality constraints
-            Jac_ineq * d <= -t  Jac_ineq the jacobian of inequality constraints
-            -K <= d <= K    
-
-```
-if t > 0 the condition is verified
+Check the direction condition of the MFCQ by solving the linear program described in [`MFCQDirectionPrimal`](@ref).
+The first `n_eq` rows of `Jac` are the equality constraints, the other rows the active inequality constraints (with the convention c(x) ≤ 0).
 
 Return
-the optimal solution of the above problem in the form of a named tuple with 2 fields:
--`direction`: d
--`slack`: t
+A named tuple with 3 fields:
+-`holds`: `true` if the direction condition holds
+-`direction`: the optimal direction `d`, which satisfies `J_ineq * d < 0` if the condition holds
+-`slack`: the optimal value `t` (computed with the row-normalized Jacobian), `Inf` if there is no inequality constraint
 """
 function check_MFCQ_direction(Jac, n_eq, method::MFCQDirectionPrimal)
-
-    if isempty(Jac)
-        return (direction = [], slack = NaN)
-    end
-
     n_jac, n = size(Jac)
     n_ineq = n_jac - n_eq
-
     K = method.K
+    _check_K(K)
 
-    if K <= 0
-        throw(DomainError(K, " K must be positive"))
+    # Without inequality constraints, the direction condition holds trivially (d = 0)
+    if n_ineq == 0
+        return (holds = true, direction = zeros(n), slack = Inf)
     end
 
-    model = Model(optimizer_with_attributes(method.linear_program_solver,  method.solver_options...)) 
+    J, _ = _normalize_rows(Jac)
 
-    if method.silent
-        set_silent(model)
-    end 
+    model = _mfcq_model(method.linear_program_solver, method.solver_options, method.silent)
 
     @variable(model, -K <= d[1:n] <= K)
-
+    @variable(model, t)
     if n_eq != 0
-        @constraint(model, Jac[1:n_eq,:] * d == 0)
+        @constraint(model, J[1:n_eq, :] * d .== 0)
     end
-
-    if n_ineq != 0
-        @variable(model, t)
-        @constraint(model, Jac[1+n_eq : n_jac,:] * d .<= -t)
-
-        @expression(model, obj_term, t)
-    else
-        @expression(model, obj_term, 0.)
-    end
-
-    @objective(model, Max, obj_term)
+    @constraint(model, J[(n_eq+1):n_jac, :] * d .<= -t)
+    @objective(model, Max, t)
 
     optimize!(model)
 
-    if termination_status(model) != OPTIMAL 
+    if termination_status(model) != OPTIMAL
         error("Linear subproblem failed to converge : $(termination_status(model))")
     end
 
-    if n_ineq != 0
-        t_sol = value(t)
-    else
-        t_sol = NaN
-    end
-
-    d_sol = value.(d)
-
-    return (direction = d_sol, slack = t_sol)   # TODO Smarter more compact return ?
+    t_sol = value(t)
+    return (holds = t_sol > method.tol * K, direction = value.(d), slack = t_sol)
 end
 
 
 """
     check_MFCQ_direction(Jac, n_eq, method::MFCQDirectionDual)
 
-Solves the problem
-```
-max_λ       ||λ||_1
-subject to  Jac_t * λ == 0
-            λ_i >= 0    Where i takes the indices of inequality constraints
-            -K <= λ <= K    
-
-```
-With a Big-M MILP reformulation
+Check the direction condition of the MFCQ by solving the linear program described in [`MFCQDirectionDual`](@ref).
+The first `n_eq` rows of `Jac` are the equality constraints, the other rows the active inequality constraints (with the convention c(x) ≤ 0).
 
 Return
-The optimal λ found for the above problem 
+A named tuple with 3 fields:
+-`holds`: `true` if the direction condition holds
+-`multipliers`: the optimal `λ = [λ_eq; λ_ineq]`, rescaled to the original Jacobian. If the condition fails,
+  it is a certificate: `λ_ineq ≥ 0`, `λ_ineq ≠ 0` and `Jacᵀ λ ≈ 0`.
+-`value`: the optimal value `sum(λ_ineq)` of the linear program (computed with the row-normalized Jacobian)
 """
 function check_MFCQ_direction(Jac, n_eq, method::MFCQDirectionDual)
-
-    if isempty(Jac)
-        return []
-    end
-
     n_jac, n = size(Jac)
     n_ineq = n_jac - n_eq
-    Jac_t = transpose(Jac)
-
     K = method.K
+    _check_K(K)
 
-    if K<= 0
-        throw(DomainError(K, " K must be positive"))
+    # Without inequality constraints, the direction condition holds trivially
+    if n_ineq == 0
+        return (holds = true, multipliers = zeros(n_jac), value = 0.0)
     end
 
-    model = Model(optimizer_with_attributes(method.solver,  method.solver_options...)) 
+    J, row_norms = _normalize_rows(Jac)
 
-    if method.silent
-        set_silent(model)
-    end 
+    model = _mfcq_model(method.linear_program_solver, method.solver_options, method.silent)
 
-    @variable(model, -K <= λ[1:n_jac] <= K)
-    @constraint(model, Jac_t * λ == 0)
-
-    if n_eq != 0
-        @variable(model, u[1:n_eq] >= 0)
-        @variable(model, v[1:n_eq] >= 0)
-        @variable(model, ξ[1:n_eq], Bin)
-
-        @constraint(model, λ[1:n_eq] == u - v)
-
-        @constraint(model, u <= 2*K*ξ)
-        @constraint(model, v <= 2*K*(1 .- ξ))
-
-        @expression(model, eqNorm, sum(u) + sum(v))
-    else
-        @expression(model, eqNorm, 0.)
-    end
-
-    if n_ineq != 0
-        set_lower_bound.(λ[1+n_eq : n_jac], 0.)
-    end
-
-
-    @objective(model, Max, eqNorm + sum(λ[1+n_eq : n_jac]))
+    @variable(model, λ[1:n_jac])
+    set_lower_bound.(λ[(n_eq+1):n_jac], 0.0)
+    set_upper_bound.(λ[(n_eq+1):n_jac], K)
+    @constraint(model, transpose(J) * λ .== 0)
+    @objective(model, Max, sum(λ[(n_eq+1):n_jac]))
 
     optimize!(model)
 
-    if termination_status(model) != OPTIMAL 
-        error("MILP subproblem failed to converge : $(termination_status(model))")
+    if termination_status(model) != OPTIMAL
+        error("Linear subproblem failed to converge : $(termination_status(model))")
     end
 
-    λ_sol = value.(λ)
-    return λ_sol
+    obj = objective_value(model)
+    # λ is computed for the normalized rows J = D⁻¹ Jac: Jᵀλ = Jacᵀ (D⁻¹ λ)
+    λ_sol = value.(λ) ./ row_norms
+    return (holds = obj <= method.tol * K, multipliers = λ_sol, value = obj)
 end
-

@@ -6,85 +6,63 @@ using MadCheck
 using HiGHS
 using JSOSolvers
 using Random
+using SparseArrays
+using LinearAlgebra
 
 include("instances.jl")
 
-@testset "Test KKT residual checker" begin
-    nlp = hs15_model()
-    results = madnlp(nlp; print_level=MadNLP.ERROR)
+# Primal-dual point (x, y, zl, zu) of a solver's output, or of a named tuple with the same fields
+point(r) = (r.solution, r.multipliers, r.multipliers_L, r.multipliers_U)
 
-    chk = MadCheck.check_kkt_residuals(nlp, results)
-    @test chk.inf_du <= 1e-8
-    @test chk.inf_pr <= 1e-8
-    @test chk.inf_cc_var <= 1e-8
-    @test chk.inf_cc_con <= 1e-8
-end
+include("test_kkt.jl")
+include("test_complementarity.jl")
+include("test_active_set.jl")
+include("test_crossover.jl")
 
-@testset "Test active set detection" begin
-    nlp = hs15_model()
-    results = madnlp(nlp; print_level=MadNLP.ERROR)
-
-    n = NLPModels.get_nvar(nlp)
-
-    Random.seed!(20)
-    new_point = deepcopy(results)
-    max_dist = 1e-3
-    for i in 1:n
-        noise = 2*Random.rand() - 1
-        new_point.solution[i] += (max_dist*noise)/n
+@testset "LICQ" begin
+    lpec = MadCheck.ApproximatePrimalDualActiveSetLPEC(HiGHS.Optimizer)
+    function licq(model, method)
+        nlp = model()
+        results = madnlp(nlp; print_level=MadNLP.ERROR)
+        active = MadCheck.find_active(nlp, point(results)..., lpec)
+        return MadCheck.check_LICQ(nlp, results.solution, active; degeneracy_method = method)
     end
 
-    active_solution = MadCheck.find_active(nlp, results,MadCheck.BasicActiveSet())
+    for model in [degenerate_bt4_model, degen_30303_model]
+        @testset "$model" begin
+            r_svd = licq(model, MadCheck.DegenJacSVD())
+            r_qr = licq(model, MadCheck.DegenJacQR())
+            r_dh = licq(model, MadCheck.DegenHunterJac(HiGHS.Optimizer, 1e4))
+            @test !r_svd.holds && !r_qr.holds && !r_dh.holds
+            @test r_svd.dependent_constraints == [(constraints = [2, 3], bounds = [])]
+            @test r_qr.dependent_constraints == [(constraints = [3], bounds = [])] || r_qr.dependent_constraints == [(constraints = [2], bounds = [])]
+            @test r_dh.dependent_constraints == [(constraints = [2, 3], bounds = [])]
+        end
+    end
+    # Dulmage-Mendelsohn: structural analysis only. The bounds x1 ≥ 0 and x2 ≥ 0 of degen_30303 are active:
+    # x1 and x2 are eliminated, and the constraints 2 and 3 depend only on x3
+    @test isempty(licq(degenerate_bt4_model, MadCheck.DegenJacDulmageMendelsohn()).dependent_constraints)
+    dm = only(licq(degen_30303_model, MadCheck.DegenJacDulmageMendelsohn()).dependent_constraints)
+    @test Set(dm.constraints) == Set([2, 3]) && isempty(dm.bounds)
 
-    active_LP_P = MadCheck.find_active(nlp, new_point, MadCheck.PrimalActiveSetLP(HiGHS.Optimizer, 4*max_dist/n))
-    active_LPEC = MadCheck.find_active(nlp, new_point, MadCheck.PrimalDualActiveSetLPEC(HiGHS.Optimizer))
-    active_LPEC_A = MadCheck.find_active(nlp, new_point, MadCheck.ApproximatePrimalDualActiveSetLPEC(HiGHS.Optimizer))
-
-    @test Set(active_LP_P.active) == Set(active_solution.active) && Set(active_LP_P.active_boundary) == Set(active_solution.active_boundary)
-    @test Set(active_LPEC.active) == Set(active_solution.active) && Set(active_LPEC.active_boundary) == Set(active_solution.active_boundary)
-    @test Set(active_LPEC_A.active) == Set(active_solution.active) && Set(active_LPEC_A.active_boundary) == Set(active_solution.active_boundary)
-end
-
-
-@testset "Test LICQ verification" begin
-    nlp = degenerate_bt4_model()
-    results = madnlp(nlp; print_level=MadNLP.ERROR)
-
-    SVD_degen_cons_bt4 = MadCheck.check_LICQ(nlp, results, MadCheck.ApproximatePrimalDualActiveSetLPEC(HiGHS.Optimizer), MadCheck.DegenJacSVD())
-    QR_degen_cons_bt4 = MadCheck.check_LICQ(nlp, results, MadCheck.ApproximatePrimalDualActiveSetLPEC(HiGHS.Optimizer), MadCheck.DegenJacQR())
-    DH_degen_cons_bt4 = MadCheck.check_LICQ(nlp, results, MadCheck.ApproximatePrimalDualActiveSetLPEC(HiGHS.Optimizer), MadCheck.DegenHunterJac(HiGHS.Optimizer, 1e4))
-    DM_degen_cons_bt4 = MadCheck.check_LICQ(nlp, results, MadCheck.ApproximatePrimalDualActiveSetLPEC(HiGHS.Optimizer), MadCheck.DegenJacDulmageMendelsohn())
-
-    nlp = degen_30303_model()
-    results = madnlp(nlp; print_level=MadNLP.ERROR)
-
-    SVD_degen_cons_30303 = MadCheck.check_LICQ(nlp, results, MadCheck.ApproximatePrimalDualActiveSetLPEC(HiGHS.Optimizer), MadCheck.DegenJacSVD())
-    QR_degen_cons_30303 = MadCheck.check_LICQ(nlp, results, MadCheck.ApproximatePrimalDualActiveSetLPEC(HiGHS.Optimizer), MadCheck.DegenJacQR())
-    DH_degen_cons_30303 = MadCheck.check_LICQ(nlp, results, MadCheck.ApproximatePrimalDualActiveSetLPEC(HiGHS.Optimizer), MadCheck.DegenHunterJac(HiGHS.Optimizer, 1e4))
-    DM_degen_cons_30303 = MadCheck.check_LICQ(nlp, results, MadCheck.ApproximatePrimalDualActiveSetLPEC(HiGHS.Optimizer), MadCheck.DegenJacDulmageMendelsohn())
-
-
-    @test SVD_degen_cons_bt4 == [(constraints = [2, 3], bounds = [])]
-    @test QR_degen_cons_bt4 == [(constraints = [3], bounds = [])] ||  QR_degen_cons_bt4 == [(constraints = [2], bounds = [])]
-    @test DH_degen_cons_bt4 == [(constraints = [2, 3], bounds = [])]
-    @test Set(DM_degen_cons_bt4[1].constraints) == Set([]) && Set(DM_degen_cons_bt4[1].bounds) == Set([])
-
-    @test SVD_degen_cons_30303 == [(constraints = [2, 3], bounds = [])]
-    @test QR_degen_cons_30303 == [(constraints = [3], bounds = [])] ||  QR_degen_cons_30303 == [(constraints = [2], bounds = [])]
-    @test DH_degen_cons_30303 == [(constraints = [2, 3], bounds = [])]
-    @test Set(DM_degen_cons_30303[1].constraints) == Set([2,3]) && Set(DM_degen_cons_30303[1].bounds) == Set([1,2])
+    # LICQ holds: inertia of [I Jᵀ; J 0] computed with MadCore
+    nlp = kkt_toy_model()
+    sol = kkt_toy_solution(nlp)
+    res = MadCheck.check_LICQ(nlp, sol.solution, MadCheck.find_active(nlp, point(sol)..., MadCheck.BasicActiveSet()))
+    @test res.holds
+    @test res.inertia == (2, 0, 2)    # 2 free variables, 2 constraints (range + equality)
+    @test isempty(res.dependent_constraints)
 end
 
 @testset "Test check_dulmage_mendelsohn" begin
-    nlp = degenerate_bt4_model()
-    results = madnlp(nlp; print_level=MadNLP.ERROR)
-
-    dm_bt4 = MadCheck.check_dulmage_mendelsohn(nlp, results, MadCheck.ApproximatePrimalDualActiveSetLPEC(HiGHS.Optimizer), 1e-8)
-    
-    nlp = degen_30303_model()
-    results = madnlp(nlp; print_level=MadNLP.ERROR)
-
-    dm_30303 = MadCheck.check_dulmage_mendelsohn(nlp, results, MadCheck.ApproximatePrimalDualActiveSetLPEC(HiGHS.Optimizer), 1e-8)
+    lpec = MadCheck.ApproximatePrimalDualActiveSetLPEC(HiGHS.Optimizer)
+    function dm(model)
+        nlp = model()
+        results = madnlp(nlp; print_level=MadNLP.ERROR)
+        return MadCheck.check_dulmage_mendelsohn(nlp, results.solution, MadCheck.find_active(nlp, point(results)..., lpec))
+    end
+    dm_bt4 = dm(degenerate_bt4_model)
+    dm_30303 = dm(degen_30303_model)
 
     @test dm_bt4.variables.oc == [] &&
         dm_bt4.variables.uc == [] &&
@@ -105,80 +83,9 @@ end
         dm_30303.bounds.sq == []
 end
 
-@testset "Test MFCQ verification" begin
-    nlp = degen_30303_model()
-    results = madnlp(nlp; print_level=MadNLP.ERROR)
-
-    primal_dir_degen_cons_30303 = MadCheck.check_MFCQ(nlp, results, MadCheck.ApproximatePrimalDualActiveSetLPEC(HiGHS.Optimizer), MadCheck.DegenJacSVD(), MadCheck.MFCQDirectionPrimal(HiGHS.Optimizer))
-    dual_dir_degen_cons_30303 = MadCheck.check_MFCQ(nlp, results, MadCheck.ApproximatePrimalDualActiveSetLPEC(HiGHS.Optimizer), MadCheck.DegenJacSVD(), MadCheck.MFCQDirectionDual(HiGHS.Optimizer))
-
-        @test primal_dir_degen_cons_30303.dependent_constraints == []
-    d_sol, t_sol =  primal_dir_degen_cons_30303.direction_solution
-    @test minimum(t_sol) < 1e-8
-
-    @test dual_dir_degen_cons_30303.dependent_constraints == []
-    λ_sol =  dual_dir_degen_cons_30303.direction_solution
-    @test maximum(λ_sol) >= 1e-8
-end
-
-@testset "Test SCS verification" begin
-    tol = 1e-7
-    # Degenerate case
-    for nlp in [degen_scs_1_model(), degen_scs_2_model()]
-        results = madnlp(nlp; print_level=MadNLP.ERROR)
-        chk = MadCheck.check_SCS(nlp, results, tol)
-        @test length(chk.bounds) + length(chk.constraints) > 0
-    end
-    # Regular case
-    nlp = hs15_model()
-    results = madnlp(nlp; print_level=MadNLP.ERROR)
-    chk = MadCheck.check_SCS(nlp, results, tol)
-    @test length(chk.bounds) + length(chk.constraints) == 0
-end
-
-@testset "Test active set detection" begin
-    nlp = hs15_model()
-    results = madnlp(nlp; print_level=MadNLP.ERROR)
-
-    n = NLPModels.get_nvar(nlp)
-
-    Random.seed!(20)
-    new_point = deepcopy(results)
-    max_dist = 1e-3
-    for i in 1:n
-        noise = 2*Random.rand() - 1
-        new_point.solution[i] += (max_dist*noise)/n
-    end
-
-    active_solution = MadCheck.find_active(nlp, results,MadCheck.BasicActiveSet())
-
-    active_LP_P = MadCheck.find_active(nlp, new_point, MadCheck.PrimalActiveSetLP(HiGHS.Optimizer, 4*max_dist/n))
-    active_LPEC = MadCheck.find_active(nlp, new_point, MadCheck.PrimalDualActiveSetLPEC(HiGHS.Optimizer))
-    active_LPEC_A = MadCheck.find_active(nlp, new_point, MadCheck.ApproximatePrimalDualActiveSetLPEC(HiGHS.Optimizer))
-
-    @test Set(active_LP_P.active) == Set(active_solution.active) && Set(active_LP_P.active_boundary) == Set(active_solution.active_boundary)
-    @test Set(active_LPEC.active) == Set(active_solution.active) && Set(active_LPEC.active_boundary) == Set(active_solution.active_boundary)
-    @test Set(active_LPEC_A.active) == Set(active_solution.active) && Set(active_LPEC_A.active_boundary) == Set(active_solution.active_boundary)
-end
-
-@testset "Test SOSC verification" begin
-    tol = 1e-7
-    nlp = hs15_model()
-    results = madnlp(nlp; print_level = MadNLP.ERROR)
-    sosc_hs15 = MadCheck.check_SOSC(nlp, results, MadCheck.ApproximatePrimalDualActiveSetLPEC(HiGHS.Optimizer), tol)
-
-    nlp = degen_sosc_1_model()
-    results = madnlp(nlp; print_level = MadNLP.ERROR)
-    sosc_1 = MadCheck.check_SOSC(nlp, results, MadCheck.ApproximatePrimalDualActiveSetLPEC(HiGHS.Optimizer), tol)
-
-    nlp = degen_sosc_2_model()
-    results = madnlp(nlp; print_level = MadNLP.ERROR)
-    sosc_2 = MadCheck.check_SOSC(nlp, results, MadCheck.ApproximatePrimalDualActiveSetLPEC(HiGHS.Optimizer), tol)
-
-    @test sosc_hs15 >= tol
-    @test sosc_1 < tol
-    @test sosc_2 < tol
-end
+include("test_mfcq.jl")
+include("test_sosc.jl")
+include("test_madcheck.jl")
 
 @testset "Test feasibility problem resolution" begin
     nlp = hs15_model()
@@ -186,7 +93,7 @@ end
     # TODO Find a cleaner way to treat start dependency ? Or use a different instance for the test
 
 
-    stats_l2_hs15 = MadCheck.check_feasibility(nlp, MadCheck.L2FeasibilityMethod(JSOSolvers.tron))    
+    stats_l2_hs15 = MadCheck.check_feasibility(nlp, MadCheck.L2FeasibilityMethod(JSOSolvers.tron))
     stats_l1_hs15 = MadCheck.check_feasibility(nlp_no_start, MadCheck.L1FeasibilityMethod(MadNLP.madnlp; solver_options = (print_level = MadNLP.ERROR,)))
 
     nlp_u = unfeasable_hs15_model()
@@ -200,5 +107,3 @@ end
     @test stats_l2_hs15_unfeasable.objective > 1e-8
     @test stats_l1_hs15_unfeasable.objective > 1e-8
 end
-
-

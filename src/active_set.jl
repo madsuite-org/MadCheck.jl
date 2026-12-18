@@ -97,7 +97,7 @@ The following default values are set:
 -`silent`: true
 -`tol`: 1e-8
 -`solver_options`: () i.e. none
--`M`: NaN which is replaced by 10*max(norm(λ_ineq, Inf), norm(c_ineq, Inf)) when the associated find_active() is used, with c_ineq is the inequality constraints and λ_ineq their associated multipliers
+-`M`: NaN which is replaced by 10*max(norm(λ, Inf), norm(c_ineq, Inf), 1) when the associated find_active() is used, with c_ineq the inequality constraints and λ all the multipliers
 -`β`: NaN which is replaced by 1/(m+n) when the associated find_active() is used, with n the number of variables and m of constraints
 -`σ`: 0.75
 """
@@ -143,24 +143,70 @@ The following default values are set:
 ApproximatePrimalDualActiveSetLPEC(linear_program_solver::DataType ;silent = true, tol = 1e-8, solver_options = (), β = NaN, σ = 0.90) = ApproximatePrimalDualActiveSetLPEC(silent, tol, linear_program_solver, solver_options, β, σ)
 
 
-# Convert the inequality rows of `form` detected as active into constraint and bound indices
+"""
+    ActiveSet
+
+Active inequality constraints and bounds, with the side at which each one is active.
+Equality constraints and fixed variables (`lvar == uvar`) are always active and are not stored.
+
+Fields:
+-`lower_constraints`, `upper_constraints`: indices of the constraints active at their lower (`c(x) = lcon`) or upper (`c(x) = ucon`) bound
+-`lower_bounds`, `upper_bounds`: indices of the variables at their lower (`x = lvar`) or upper (`x = uvar`) bound
+"""
+struct ActiveSet
+    lower_constraints::Vector{Int}
+    upper_constraints::Vector{Int}
+    lower_bounds::Vector{Int}
+    upper_bounds::Vector{Int}
+    function ActiveSet(lc, uc, lb, ub)
+        return new(sort(unique(Int.(lc))), sort(unique(Int.(uc))), sort(unique(Int.(lb))), sort(unique(Int.(ub))))
+    end
+end
+
+ActiveSet(; lower_constraints = Int[], upper_constraints = Int[], lower_bounds = Int[], upper_bounds = Int[]) =
+    ActiveSet(lower_constraints, upper_constraints, lower_bounds, upper_bounds)
+
+"Indices of the active inequality constraints, sorted."
+active_constraints(a::ActiveSet) = sort(vcat(a.lower_constraints, a.upper_constraints))
+"Indices of the variables at an active bound, sorted."
+active_bounds(a::ActiveSet) = sort(vcat(a.lower_bounds, a.upper_bounds))
+
+Base.:(==)(a::ActiveSet, b::ActiveSet) =
+    a.lower_constraints == b.lower_constraints && a.upper_constraints == b.upper_constraints &&
+    a.lower_bounds == b.lower_bounds && a.upper_bounds == b.upper_bounds
+Base.hash(a::ActiveSet, h::UInt) = hash((a.lower_constraints, a.upper_constraints, a.lower_bounds, a.upper_bounds), h)
+Base.isempty(a::ActiveSet) = isempty(active_constraints(a)) && isempty(active_bounds(a))
+
+function Base.show(io::IO, a::ActiveSet)
+    print(io, "ActiveSet(constraints: lower $(a.lower_constraints), upper $(a.upper_constraints); ",
+              "bounds: lower $(a.lower_bounds), upper $(a.upper_bounds))")
+end
+
+# Convert the inequality rows of `form` detected as active into an ActiveSet, the side of each row
+# being the closest bound
 function _active_set(form::StandardForm, rows)
-    split = split_cons_bounds(rows, form.idx_ineq, form.is_con_ineq)
-    return (active = split.constraints, active_boundary = split.bounds)
+    lc, uc, lb, ub = Int[], Int[], Int[], Int[]
+    for r in rows
+        i = form.idx_ineq[r]
+        if form.is_con_ineq[r]
+            push!(form.sign_con[i] > 0 ? uc : lc, i)
+        else
+            push!(form.sign_var[i] > 0 ? ub : lb, i)
+        end
+    end
+    return ActiveSet(lc, uc, lb, ub)
 end
 
 """
-    find_active(nlp, results, method::BasicActiveSet)
+    find_active(nlp, x, y, zl, zu, method::BasicActiveSet)
 
-Find the active inequality constraints ``c_i`` matching their lower-bound (``c_i(x) = lb_i``) or their upper-bound (``c_i(x) = ub_i``) at the current solution ``x`` store in `results.solution`
+Find the active inequality constraints ``c_i`` matching their lower-bound (``c_i(x) = lb_i``) or their upper-bound (``c_i(x) = ub_i``) at the point `x`
 
-Returns named tuple with 2 attributes:
-- `active` : active set of usual constraints found
-- `active_boundary` : active set of boundary constraints found
+Return an [`ActiveSet`](@ref).
 
 """
-function find_active(nlp, results, method::BasicActiveSet)
-    form = standard_form(nlp, results.solution)
+function find_active(nlp, x, y, zl, zu, method::BasicActiveSet)
+    form = standard_form(nlp, x)
 
     rows = findall(form.c_ineq .>= -method.tol)
 
@@ -168,26 +214,19 @@ function find_active(nlp, results, method::BasicActiveSet)
 end
 
 """
-    find_active(nlp, results, method::PrimalActiveSetLP)
+    find_active(nlp, x, y, zl, zu, method::PrimalActiveSetLP)
 
-Implement the primal trust region method presented in [OberlinandWright-2006](@cite). For finding the active set at a solution with results being a point near the solution.
+Implement the primal trust region method presented in [OberlinandWright-2006](@cite). It finds the active set at a solution from a primal-dual point `(x, y, zl, zu)` close to it.
 We note that this method cannot detect weakly active constraints.
 
-Returns named tuple with 2 attributes:
-- `active` : active set of usual constraints found
-- `active_boundary` : active set of boundary constraints found
+Return an [`ActiveSet`](@ref).
 
 # Reference
 [OberlinandWright-2006] Oberlin and Wright - 2006 - Active Set Identification in Nonlinear Programming
 """
-function find_active(nlp, results, method::PrimalActiveSetLP)
+function find_active(nlp, x, y, zl, zu, method::PrimalActiveSetLP)
     tol = method.tol
 
-    x = results.solution
-
-    y = results.multipliers
-    zl = results.multipliers_L
-    zu = results.multipliers_U
 
     form = standard_form(nlp, x)
     n = form.nvar
@@ -275,25 +314,18 @@ function find_active(nlp, results, method::PrimalActiveSetLP)
 end
 
 """
-    find_active(nlp, results, method::PrimalDualActiveSetLPEC)
+    find_active(nlp, x, y, zl, zu, method::PrimalDualActiveSetLPEC)
 
-Implements the method based on the primal-dual estimate presented in [OberlinandWright-2006](@cite). For finding the active set at a solution with results being a point near the solution.
+Implements the method based on the primal-dual estimate presented in [OberlinandWright-2006](@cite). It finds the active set at a solution from a primal-dual point `(x, y, zl, zu)` close to it.
 
-Returns named tuple with 2 attributes:
-- `active` : active set of usual constraints found
-- `active_boundary` : active set of boundary constraints found
+Return an [`ActiveSet`](@ref).
 
 # Reference
 [OberlinandWright-2006] Oberlin and Wright - 2006 - Active Set Identification in Nonlinear Programming
 """
-function find_active(nlp, results, method::PrimalDualActiveSetLPEC)
+function find_active(nlp, x, y, zl, zu, method::PrimalDualActiveSetLPEC)
     tol = method.tol
 
-    x = results.solution
-
-    y = results.multipliers
-    zl = results.multipliers_L
-    zu = results.multipliers_U
 
     form = standard_form(nlp, x)
     n = form.nvar
@@ -312,7 +344,8 @@ function find_active(nlp, results, method::PrimalDualActiveSetLPEC)
 
     # Parameter calculation
     if isnan(method.M)
-        M = 10* max(norm(c_ineq, Inf), norm(y, Inf), norm(zu, Inf), norm(zl, Inf))
+        # Floor at 1: M = 0 (e.g. at an exact solution with zero multipliers) would make the LPEC degenerate
+        M = 10 * max(norm(c_ineq, Inf), norm(y, Inf), norm(zu, Inf), norm(zl, Inf), 1)
     else
         M = method.M
     end
@@ -356,11 +389,11 @@ function find_active(nlp, results, method::PrimalDualActiveSetLPEC)
     if n_ineq != 0
         @variable(model,  λ_ineq[1:n_ineq] >= 0)
         @variable(model, s[1:n_ineq])
-        @variable(model, y[1:n_ineq], Bin)
+        @variable(model, ζ[1:n_ineq], Bin)
         set_lower_bound.(s, max.(c_ineq, zeros(n_ineq)))
 
-        @constraint(model, -c_ineq - s .<= -c_ineq .* y)
-        @constraint(model, λ_ineq - s .<= M*(1 .- y))
+        @constraint(model, -c_ineq - s .<= -c_ineq .* ζ)
+        @constraint(model, λ_ineq - s .<= M*(1 .- ζ))
 
 
         @expression(model, Jtprod_ineq, Jt_ineq * λ_ineq)
@@ -396,24 +429,18 @@ end
 
 
 """
-    find_active(nlp, results, method::ApproximatePrimalDualActiveSetLPEC)
+    find_active(nlp, x, y, zl, zu, method::ApproximatePrimalDualActiveSetLPEC)
 
-Implements the linear programming approximation of the method based on the primal-dual estimate presented in [OberlinandWright-2006](@cite). For finding the active set at a solution with results being a point near the solution.
+Implements the linear programming approximation of the method based on the primal-dual estimate presented in [OberlinandWright-2006](@cite). It finds the active set at a solution from a primal-dual point `(x, y, zl, zu)` close to it.
 
-Returns named tuple with 2 attributes:
-- `active` : active set of usual constraints found
-- `active_boundary` : active set of boundary constraints found
+Return an [`ActiveSet`](@ref).
 
 # Reference
 [OberlinandWright-2006] Oberlin and Wright - 2006 - Active Set Identification in Nonlinear Programming
 """
-function find_active(nlp, results, method::ApproximatePrimalDualActiveSetLPEC)
+function find_active(nlp, x, y, zl, zu, method::ApproximatePrimalDualActiveSetLPEC)
     tol = method.tol
 
-    x = results.solution
-    y = results.multipliers
-    zl = results.multipliers_L
-    zu = results.multipliers_U
 
     form = standard_form(nlp, x)
     n = form.nvar
