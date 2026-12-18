@@ -42,7 +42,7 @@ Each stage runs only if the previous ones succeeded; `report.status` tells where
 
 1. **KKT residuals** of the input point (`check_kkt_residuals`). Status `:not_kkt` if they exceed `kkt_tol`.
 2. **Strict complementarity** (`check_SCS`): a constraint or bound is weakly active if both its slack and its multiplier
-   are below the adaptive threshold `τ = max(scs_tol, scs_factor·√μ̂)`, where `μ̂` is the largest complementarity
+   are below the adaptive threshold `τ = max(scs_tol, scs_factor·√μ̂)`, where `μ̂` is the average complementarity
    product at the point. This detects weakly active constraints both at interior-point solutions (where slack ≈ multiplier ≈ √μ)
    and at exact solutions. Status `:scs_fails`.
 3. **Active set detection** (`find_active`), by default with the LP-based primal-dual method of Oberlin and Wright (2006), solved with HiGHS.
@@ -68,7 +68,7 @@ All the options are keyword arguments of `madcheck` (see `MadCheckOptions`):
 | Option | Default | Meaning |
 |---|---|---|
 | `kkt_tol` | `1e-4` | maximum KKT residual of the input point |
-| `scs_tol`, `scs_factor` | `1e-6`, `100.0` | complementarity threshold `τ = max(scs_tol, scs_factor·√μ̂)` |
+| `scs_tol`, `scs_factor` | `1e-6`, `10.0` | complementarity threshold `τ = max(scs_tol, scs_factor·√μ̂)` |
 | `active_set_method` | `ApproximatePrimalDualActiveSetLPEC(HiGHS.Optimizer)` | active set detection |
 | `crossover_tol` | `1e-10` | tolerance of Newton's method |
 | `max_newton_iter` | `20` | Newton iterations per crossover |

@@ -83,6 +83,10 @@
         nlp = hs15_model()
         report = madcheck(nlp, solve(nlp); max_newton_iter = 0)
         @test report.status == :crossover_failed
+        # Non-finite inputs or residuals are rejected as :not_kkt (never forwarded to HiGHS)
+        @test madcheck(nlp, [NaN, 1.0], zeros(2), zeros(2), zeros(2)).status == :not_kkt
+        @test madcheck(nlp, [0.5, 2.0], [NaN, 0.0], zeros(2), zeros(2)).status == :not_kkt
+        @test madcheck(nlp, [0.5, 2.0], zeros(2), [Inf, 0.0], zeros(2)).status == :not_kkt
     end
 
     @testset "Options" begin
@@ -92,8 +96,8 @@
         @test madcheck(nlp, results; active_set_method = MadCheck.BasicActiveSet(tol = 1e-6)).status == :sosc_holds
         @test madcheck(nlp, results; linear_solver = MadCheck.MadCore.LapackCPUSolver).status == :sosc_holds
         @test madcheck(nlp, results; degeneracy_method = MadCheck.DegenJacSVD()).status == :sosc_holds
-        opt = MadCheckOptions(scs_factor = 10.0)
-        @test opt.scs_factor == 10.0 && opt.scs_tol == 1e-6
+        opt = MadCheckOptions(scs_factor = 5.0)
+        @test opt.scs_factor == 5.0 && opt.scs_tol == 1e-6
 
         # Tunable complementarity threshold: with a fixed tiny threshold the weakly active bound of
         # degen_scs_1 is missed at the interior-point solution, but it is detected at the crossover point

@@ -131,4 +131,14 @@ _active_set_methods(Δ) = [
             end
         end
     end
+
+    @testset "ApproximatePrimalDualActiveSetLPEC: K_1 headroom when multiplier is underestimated" begin
+        # Even if the input multipliers are zero (smaller than the true multipliers), K_1 has headroom
+        nlp_t = kkt_toy_model()
+        sol_t = kkt_toy_solution(nlp_t)
+        expected_t = (active = [only(nlp_t.meta.jrng)], active_boundary = [1])
+        act = MadCheck.find_active(nlp_t, sol_t.solution, zeros(3), zeros(3), zeros(3),
+                                   MadCheck.ApproximatePrimalDualActiveSetLPEC(HiGHS.Optimizer))
+        @test _same_active(act, expected_t)
+    end
 end

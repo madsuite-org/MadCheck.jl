@@ -42,7 +42,9 @@ function madcheck(
 
     # 1. KKT residuals of the input point
     kkt = check_kkt_residuals(nlp, x, y, zl, zu)
-    if max(kkt.inf_pr, kkt.inf_du, kkt.inf_cc_var, kkt.inf_cc_con) > opt.kkt_tol
+    residuals = (kkt.inf_pr, kkt.inf_du, kkt.inf_cc_var, kkt.inf_cc_con)
+    if !(all(isfinite, x) && all(isfinite, y) && all(isfinite, zl) && all(isfinite, zu)) ||
+       !all(isfinite, residuals) || maximum(residuals) > opt.kkt_tol
         return MadCheckReport(:not_kkt, opt, kkt)
     end
 
